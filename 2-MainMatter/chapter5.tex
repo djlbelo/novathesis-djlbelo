@@ -5,12 +5,236 @@
 
 \typeout{NT FILE chapter5.tex}%
 
-% Intentionally empty (2026-11-18).
-% Planned content: experimental setup (INC-12, CHG-22 to CHG-25, FND-36); quality test on the US Sales
-% sample (CHG-10, CHG-12, CHG-17, FND-25 to FND-29, FND-32 to FND-35); cost, latency and model comparison
-% (INC-14, FND-2, FND-6, FND-13); telemetry validation (CHG-4, FND-3, FND-12); O3 experiments (INC-16);
-% threats to validity (FND-5, FND-24, FND-27); discussion.
+% FIRST DRAFT (2026-12-02): the quality tests (moved from Chapter 4, writesheet CHG-30).
+% Written: setup, pilot, Quality Test 1; Quality Test 2 is a slot to fill.
+% Still to write:
+% O1 and O2 evaluation against their success criteria; telemetry validation (CHG-4, FND-3, FND-12, FND-13);
+% cost and latency decomposition (INC-14, FND-2, FND-6); O3 experiments (INC-16); threats to validity
+% (FND-5, FND-24, FND-27); discussion across the quality tests.
 % Chapter organisation is an open point for the supervisors (writesheet CHG-26).
 
 \chapter{Evaluation and Results}
 \label{cha:evaluation}
+
+This chapter reports the experiments run on the test bench of Section~\ref{sec:impl-testbench}.
+They ask whether a model that reaches structured data through \gls{mcp} tools answers business questions as well as a retrieval-based pipeline, and at what cost and latency.
+Section~\ref{sec:qt-setup} describes how the tests were run and scored.
+Section~\ref{sec:qt-pilot} reports a pilot that fixed the hosted tools.
+Sections~\ref{sec:qt1} and~\ref{sec:qt2} report Quality Test 1, which compared three models on provider defaults, and Quality Test 2, which repeated it with cheaper models, pinned settings, a balanced question set, and a second, document-oriented dataset.
+
+
+%%------------------------------------------------------------
+%% SECTION: Setup
+%%------------------------------------------------------------
+\section{Experimental Setup}
+\label{sec:qt-setup}
+
+\paragraph{Environment.}
+All runs used the thesis environment, a separate Azure deployment of the Maestro services, and not a client production system (Section~\ref{sec:methodology}).
+The questions are a fixed set, asked in the same order in every lane, in place of live traffic.
+The cost of a question is the cost of its trace, as defined in Section~\ref{subsec:cost-per-query}.
+
+\paragraph{Questions and scoring.}
+\label{subsec:qt-scoring}
+Every question has one answer, verified by a DAX query against the semantic model; the queries are stored with the questions.
+Control questions ask for data the model does not contain, such as returned units or profit margin, and the right answer declines.
+Scoring is exact and automatic.
+A question passes when every expected number appears in the answer within a relative tolerance of 0.05 per cent (0.06 points for percentages) and every expected name appears, and a control passes when the answer declines.
+The pass rate is the share of questions that pass.
+This exact scoring is possible because every question has one verifiable answer; whether it or \gls{ragas} becomes the quality instrument of O2 and O3 is still open.
+% TODO (writesheet INC-18): align with the decision on RAGAS versus exact scoring.
+
+\paragraph{Measurement.}
+Latency is the time from question to answer measured by the test runner.
+Cost, tokens, and model calls come from the Langfuse trace of each answer (Section~\ref{sec:impl-langfuse}), at the euro prices of each model's deployment.
+Each run is stored as an evidence file (Section~\ref{subsec:impl-runner}).
+
+
+%%------------------------------------------------------------
+%% SECTION: Pilot
+%%------------------------------------------------------------
+\section{Pilot}
+\label{sec:qt-pilot}
+
+A pilot with 25 questions and \texttt{gpt-6-luna} preceded the two tests.
+In the first version of the hosted tools, the \gls{mcp}+DAX lane passed 56 per cent of the questions and \gls{mcp}+SQL 76 per cent.
+The traces showed three causes, none of them in the data: the DAX schema tool showed no column values, so the model filtered on \texttt{"2019"} where the column holds \texttt{"CY2019"}; a query result carried the number but not the filter, so the answering step could not tell what the number measured and often declined; and the SQL lane spent its three rounds reading one table schema at a time and never queried.
+The tools were changed accordingly: every result now starts with the query that produced it, the DAX schema lists the values of small text columns, and the SQL schema tool accepts several tables in one call.
+With the same model, backend, and questions, the pass rates rose to 88 per cent for \gls{mcp}+DAX and 100 per cent for \gls{mcp}+SQL.
+The design of the tool output alone moved accuracy more than the choice of data source, and the changed tools were used in both tests.
+
+
+%%------------------------------------------------------------
+%% SECTION: Quality Test 1
+%%------------------------------------------------------------
+\section{Quality Test 1}
+\label{sec:qt1}
+
+\paragraph{Questions.}
+The set has 100 questions in 11 topics, from totals and time periods to products, regions, states, customers, and multi-step comparisons, with 4 to 12 questions per topic.
+By type, 10 ask for a total, 28 for a filtered figure, 22 for a ranking, 27 for several steps, and 9 about the schema itself; 4 are controls.
+
+\paragraph{Models and settings.}
+\label{par:qt1-models}
+Three models were used, each in every lane: \texttt{gpt-6-luna}, the model behind the framework's default route in the thesis environment; DeepSeek-V4.1-Flash, deployed in the same Azure AI Foundry resource; and Claude Sonnet 5.5, deployed in a second Foundry resource because the shared one cannot host it.
+Their routes are described in Section~\ref{subsec:impl-models}.
+The runs used each provider's default settings, not pinned ones.
+Temperature was not sent to \texttt{gpt-6-luna} or Claude Sonnet 5.5, which reject it, and was 0.5 for DeepSeek in the framework lanes; \texttt{gpt-6-luna} reasoned at its default effort (between 170 and 2,500 reasoning tokens per question, depending on the lane), and Claude Sonnet 5.5 used its default adaptive thinking.
+The models are therefore compared as deployed, not under identical sampling.
+The backend allowed three tool rounds.
+
+\paragraph{Results.}
+Table~\ref{tab:qt1-results} summarises the twelve runs, and Figures~\ref{fig:qt1-pass} and~\ref{fig:qt1-cost} show pass rate and cost side by side.
+
+\begin{table}[ht]
+\centering
+\caption{Quality Test 1 results, 100 questions per run: pass rate, mean latency, mean cost per question, and mean model calls per question.}
+\label{tab:qt1-results}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+\textbf{Model} & \textbf{Lane} & \textbf{Pass} & \textbf{Latency (s)} & \textbf{Cost (EUR)} & \textbf{Calls} \\
+\midrule
+\texttt{gpt-6-luna} & LLM only & 5\% & 7.2 & 0.0002 & 1.0 \\
+                    & RAG+LLM  & 94\% & 49.3 & 0.0246 & 39.3 \\
+                    & MCP+DAX  & 78\% & 16.3 & 0.0008 & 4.0 \\
+                    & MCP+SQL  & 90\% & 16.5 & 0.0010 & 4.0 \\
+\midrule
+DeepSeek-V4.1-Flash & LLM only & 5\% & 2.8 & 0.0001 & 1.0 \\
+                    & RAG+LLM  & 97\% & 60.2 & 0.0359 & 40.4 \\
+                    & MCP+DAX  & 50\% & 15.0 & 0.0016 & 4.0 \\
+                    & MCP+SQL  & 86\% & 14.1 & 0.0015 & 4.0 \\
+\midrule
+Claude Sonnet 5.5   & LLM only & 6\% & 7.6 & 0.0042 & 1.0 \\
+                    & RAG+LLM  & 96\% & 100.9 & 0.4865 & 39.8 \\
+                    & MCP+DAX  & 87\% & 14.7 & 0.0248 & 4.0 \\
+                    & MCP+SQL  & 87\% & 14.3 & 0.0240 & 4.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\definecolor{qtgpt}{HTML}{17659E}
+\definecolor{qtdeepseek}{HTML}{4FA3D1}
+\definecolor{qtsonnet}{HTML}{C26A15}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar=1pt, bar width=10pt, width=\textwidth, height=6cm,
+    ymin=0, ymax=110, ylabel={Correct answers (\%)},
+    symbolic x coords={LLM only,RAG+LLM,MCP+DAX,MCP+SQL}, xtick=data,
+    nodes near coords, every node near coord/.append style={font=\scriptsize},
+    enlarge x limits=0.15, axis lines*=left, ymajorgrids, grid style={gray!25},
+    legend style={at={(0.5,-0.15)}, anchor=north, legend columns=3, draw=none, font=\small},
+    legend image code/.code={\fill[#1] (0cm,-0.08cm) rectangle (0.3cm,0.12cm);},
+]
+\addplot[fill=qtgpt, draw=none] coordinates {(LLM only,5) (RAG+LLM,94) (MCP+DAX,78) (MCP+SQL,90)};
+\addplot[fill=qtdeepseek, draw=none] coordinates {(LLM only,5) (RAG+LLM,97) (MCP+DAX,50) (MCP+SQL,86)};
+\addplot[fill=qtsonnet, draw=none] coordinates {(LLM only,6) (RAG+LLM,96) (MCP+DAX,87) (MCP+SQL,87)};
+\legend{\texttt{gpt-6-luna}, DeepSeek-V4.1-Flash, Claude Sonnet 5.5}
+\end{axis}
+\end{tikzpicture}
+\caption{Quality Test 1: pass rate per lane and model (100 questions).}
+\label{fig:qt1-pass}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar=1pt, bar width=10pt, width=\textwidth, height=6cm,
+    ymode=log, ymin=0.005, ymax=200, log origin=infty,
+    ylabel={Model cost of 100 questions (EUR)},
+    symbolic x coords={LLM only,RAG+LLM,MCP+DAX,MCP+SQL}, xtick=data,
+    nodes near coords={\pgfmathprintnumber[fixed, fixed zerofill, precision=2]{\pgfplotspointmeta}},
+    ytick={0.01,0.1,1,10,100}, yticklabels={0.01,0.1,1,10,100},
+    point meta=rawy, every node near coord/.append style={font=\tiny},
+    enlarge x limits=0.15, axis lines*=left, ymajorgrids, grid style={gray!25},
+    legend style={at={(0.5,-0.15)}, anchor=north, legend columns=3, draw=none, font=\small},
+    legend image code/.code={\fill[#1] (0cm,-0.08cm) rectangle (0.3cm,0.12cm);},
+]
+\addplot[fill=qtgpt, draw=none] coordinates {(LLM only,0.0217) (RAG+LLM,2.457) (MCP+DAX,0.0819) (MCP+SQL,0.1002)};
+\addplot[fill=qtdeepseek, draw=none] coordinates {(LLM only,0.0093) (RAG+LLM,3.592) (MCP+DAX,0.1595) (MCP+SQL,0.1546)};
+\addplot[fill=qtsonnet, draw=none] coordinates {(LLM only,0.4187) (RAG+LLM,48.65) (MCP+DAX,2.480) (MCP+SQL,2.401)};
+\legend{\texttt{gpt-6-luna}, DeepSeek-V4.1-Flash, Claude Sonnet 5.5}
+\end{axis}
+\end{tikzpicture}
+\caption{Quality Test 1: model cost of the 100 questions per lane and model, from Langfuse (logarithmic scale).}
+\label{fig:qt1-cost}
+\end{figure}
+
+\paragraph{The models do not know the data.}
+Without tools or data, every model passed only 5 or 6 questions, almost all of them controls; \texttt{gpt-6-luna} invented a dollar figure in six answers.
+The other lanes' results therefore come from the data they reach, not from memorised figures.
+
+\paragraph{The baseline is accurate, but expensive.}
+RAG+LLM had the highest pass rate with every model, between 94 and 97 per cent.
+It reached it with about 40 model calls per question, against 4 in the \gls{mcp} lanes: on \texttt{gpt-6-luna}, 20 relevance checks, about 9 measure choices, and 9 DAX writes, although only 1.6 of those 9 queries were distinct, because every chunk of the same dataset document led to the same measure and the same query.
+Figure~\ref{fig:qt1-timeline} shows the difference on one question.
+On \texttt{gpt-6-luna}, RAG+LLM cost 25 times as much per question as \gls{mcp}+SQL and took three times as long, for four more points of accuracy.
+Its cost also grows with the price of the model: on Claude Sonnet 5.5, a RAG+LLM answer cost EUR 0.49, 20 times the \gls{mcp} lanes on the same model, and EUR 48.65 for the run.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\textwidth]{5-Figures/Chapter4/qt1-timeline-q061}
+    \caption{Langfuse timelines of one question (Q061, ``Which category sold the most units in 2018?'') on \texttt{gpt-6-luna} in the three data lanes: 41 model calls and 47.5 seconds in RAG+LLM, against 4 calls and 9 to 13 seconds with \gls{mcp} tools.}
+    \label{fig:qt1-timeline}
+\end{figure}
+
+\paragraph{The SQL lane is stable across models; the DAX lane is not.}
+\gls{mcp}+SQL passed between 86 and 90 per cent with all three models, with the same tools and prompts.
+\gls{mcp}+DAX ranged from 50 per cent with DeepSeek to 87 per cent with Claude Sonnet 5.5.
+On \texttt{gpt-6-luna}, 14 of its 22 misses happened before any query ran: the model spent the three rounds on schema discovery, whose search matches names literally (``units'' does not find the \texttt{Quantity} column).
+DeepSeek more often ran a query and then answered wrongly.
+A stronger model closed most of the gap, which points to the schema tool and the fixed number of rounds, both framework limits to address, more than to DAX itself.
+Multi-step questions were among the weakest in the \gls{mcp} lanes.
+
+\paragraph{Porting the baseline to a new model was costly.}
+The \gls{mcp} lanes ran on the second and third models with no prompt change.
+The baseline did not: on DeepSeek, its relevance prompt, sent as a system message only, was continued as text instead of answered, no chunk passed, and stalled calls held requests beyond the 230-second limit of the web server; only one of the first 30 questions was answered correctly.
+Three changes to the baseline were needed before it ran (the prompt sent as a user turn, a more lenient yes-or-no parser, and a timeout per model call), after which it reached 97 per cent, its best result.
+On control questions, Claude Sonnet 5.5 and \texttt{gpt-6-luna} declined all four in every lane, while DeepSeek declined only one of four in the \gls{mcp}+SQL lane and invented the other answers.
+
+\paragraph{Limitations.}
+Each lane ran once per model, so no variance is reported.
+The settings were the providers' defaults, and the question set is unbalanced across topics.
+The baseline is the earlier solution's pipeline, not its tuned prompts: they were translated, the index was built by a script, and the sample's single measure gives its measure-picking step little to choose from.
+Cold starts of the serverless SQL database and expired Power BI tokens disturbed a few questions; those were re-run, and the evidence files record which.
+Quality Test 2 was designed to address the first two points.
+
+
+%%------------------------------------------------------------
+%% SECTION: Quality Test 2
+%%------------------------------------------------------------
+\section{Quality Test 2}
+\label{sec:qt2}
+
+% WRITING SLOT (2026-12-02). Same paragraph order as Quality Test 1, so the two read side by side:
+% Questions, Models and settings, Results (table + pass-rate and cost figures in the same style),
+% findings, Limitations. Sources: writesheet CHG-22 to CHG-25 (design and deployment),
+% mcp-success-case/quality/V2_PLAN.md, evidence files 2026-11-18-qv2-*.json, deck
+% Quality_Test_v2_Thesis_Progress_20261127.pptx. Results of part 1 exist for three models;
+% Gemini 3.8 Flash and part 2 (document dataset) are pending (supervisors, backlog 11).
+
+Quality Test 2 kept the data, lanes, and scoring of Quality Test 1 and changed what Quality Test 1 had left uncontrolled.
+It has two parts: part 1 repeats the US Sales test, and part 2 adds a document-oriented dataset, on which retrieval is expected to earn its cost.
+
+\paragraph{Questions.}
+Part 1 uses a balanced set of 10 topics with 10 questions each.
+It keeps 92 questions of Quality Test 1 with their identifiers and verified answers, drops 8 near-duplicates, merges two small topics, and adds 2 totals and 6 control questions.
+The headline score is computed over the 90 content questions, and the controls are reported apart.
+% TODO: part 2 dataset and questions, once the supervisors choose the dataset.
+
+\paragraph{Models and settings.}
+Only lower-cost models are used: \texttt{gpt-6-luna}, DeepSeek-V4.1-Flash, Mistral Medium 3.5, and Gemini 3.8 Flash; Claude Sonnet 5.5 is left out after its RAG+LLM cost in Quality Test 1.
+Settings are pinned and recorded with every run: temperature 0 where the model accepts it, reasoning off or at its minimum, and five tool rounds instead of three.
+% TODO: the exceptions (gpt-6-luna rejects temperature; Gemini keeps Google's default temperature) and how the settings were verified per call (writesheet CHG-23, CHG-25).
+
+\paragraph{Results.}
+% TODO: table in the format of Table~\ref{tab:qt1-results} (pass on content questions, controls declined, latency, cost, calls), and the pass-rate and cost figures.
+
+\paragraph{Comparison with Quality Test 1.}
+% TODO: what changed with pinned settings and five rounds, per lane; whether the lane ranking held; what part 2 adds.
+
+\paragraph{Limitations.}
+% TODO.

@@ -5,12 +5,217 @@
 
 \typeout{NT FILE chapter4.tex}%
 
-% Intentionally empty (2026-11-18). Replaces the proposal's Work Plan chapter (kept in git history).
-% Planned content: one section per objective, O1 to O4 (design and implementation).
-% Writesheet items to use: O1: INC-3, INC-5, CHG-1, CHG-9, CHG-11, FND-16 to FND-18, FND-21 to FND-24.
-% O2: INC-8, INC-10, INC-11, CHG-2 to CHG-4, CHG-7, CHG-8, FND-1 to FND-7, FND-11 to FND-15, FND-19, FND-20.
-% O3: not started (INC-15, INC-16). O4: conditional on O3 (CHG-6).
-% Chapter organisation is an open point for the supervisors (writesheet CHG-26).
+% FIRST DRAFT (2026-12-02). Replaces the proposal's Work Plan chapter (kept in git history).
+% Written so far: the MCP gateway (O1), the Langfuse instrumentation (O2) and the test bench with the
+% RAG+LLM baseline, as built. The quality tests themselves are in Chapter 5.
+% Still to write: O3 design.
+% Writesheet items still to use: O1: CHG-1 (why a separate service), FND-17, FND-23.
+% O2: INC-8, INC-10, CHG-2 to CHG-4, CHG-7, FND-2 to FND-7, FND-11, FND-13, FND-14, FND-20.
+% O3: not started (INC-15, INC-16). O4 (agent orchestration) was dropped on 2026-12-02 (CHG-27).
+% Chapter organisation is an open point for the supervisors (writesheet CHG-26). Quality tests moved
+% to Chapter 5 on 2026-12-02 (CHG-30). Figures: 5-Figures/Chapter4 (diagrams cropped from the thesis
+% progress deck in mcp-success-case/; the Q061 timeline was edited by the author, used in Chapter 5).
 
 \chapter{Design and Implementation}
 \label{cha:implementation}
+
+This chapter presents the artefacts built in this work.
+Section~\ref{sec:impl-mcp} describes the \gls{mcp} gateway and the tool-use agent that give Maestro its \gls{mcp} connectivity (O1).
+Section~\ref{sec:impl-langfuse} describes the Langfuse instrumentation that records the cost, latency, and execution trace of every \gls{llm} call (O2).
+Section~\ref{sec:impl-testbench} describes the test bench built on both: the data, the retrieval-based baseline, the four lanes that answer the same questions, the model routes, and the test runner.
+The experiments run on this test bench are reported in Chapter~\ref{cha:evaluation}.
+
+
+%%------------------------------------------------------------
+%% SECTION: MCP Gateway
+%%------------------------------------------------------------
+\section{The \gls{mcp} Gateway}
+\label{sec:impl-mcp}
+
+\subsection{Architecture}
+\label{subsec:impl-mcp-architecture}
+
+The \gls{mcp} layer was built as a new microservice, \texttt{chatbot-mcp}, that sits between the backend orchestrator and any number of \gls{mcp} servers (Section~\ref{subsec:core-services}).
+% TODO (writesheet CHG-1): record why a separate service and not an in-process client.
+The gateway keeps a registry of servers and talks to them through the \gls{mcp} Python SDK over the two remote transports of the protocol, streamable HTTP and server-sent events~\cite{modelcontextprotocol2024}.
+It merges the tools of every registered server into a single catalogue, naming each tool \texttt{server\_\_tool} so that two servers can expose tools with the same name, and caches each server's tool list for five minutes.
+The catalogue is served in three formats: a compact one for prompts, an OpenAI-style function schema, and a detailed one for inspection.
+A small REST \gls{api} lets a client list, register, unregister, and health-check servers, read the catalogue, and call a tool, and it also exposes the resources and prompts of the servers.
+
+Servers can be registered at start-up, from a configuration entry, or at runtime, through the \gls{api}.
+Runtime registrations live only in memory, which suits short-lived credentials such as a user token, and are lost when the gateway restarts.
+Adding a server therefore needs no code change in Maestro: the gateway discovers its tools, and they appear in the catalogue on the next request.
+Figure~\ref{fig:mcp-gateway} shows the gateway with the servers used in the quality tests (Section~\ref{subsec:impl-mcp-servers}).
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\textwidth]{5-Figures/Chapter4/mcp-gateway}
+    \caption{The backend, the \gls{mcp} gateway, and the servers used in the quality tests: two servers hosted by the gateway and Microsoft Fabric's own server, registered at runtime.}
+    \label{fig:mcp-gateway}
+\end{figure}
+
+\subsection{Tool Selection in the Backend}
+\label{subsec:impl-tool-selection}
+
+The tools are chosen by a tool-use agent in the backend.
+Because the \gls{llm} microservice accepts messages and returns text only, with no native function calling, tool selection is prompt-based.
+When a request enables \gls{mcp} tools, the agent fetches the compact catalogue from the gateway and injects it into a selection prompt; the model replies with a JSON list of tool calls, which the agent runs through the gateway.
+The loop repeats for a bounded number of rounds, three by default with up to three calls each, and every round sees the results of the earlier ones, so that a model can first read a schema and then write a query.
+When the model asks for no further calls, the tool results are added to the answering prompt and the final answer is generated as in the original pipeline.
+If the gateway is not configured, cannot be reached, or offers no suitable tool, the turn falls back to the plain \gls{rag} path.
+
+Two properties of this loop shaped the tools built later.
+First, the selection prompt carries only the first 1,500 characters of an earlier tool result, so a tool whose output feeds a later call must put what matters first.
+Second, the answering step never sees the selector's reasoning, only the tool outputs, so a result must carry its own context.
+The second point was learnt from the pilot of the quality tests (Section~\ref{sec:qt-pilot}).
+
+\subsection{Servers Used}
+\label{subsec:impl-mcp-servers}
+
+Two kinds of server were used.
+External servers were registered at runtime without code: DeepWiki and Context7, two public servers for code repositories and library documentation, and Microsoft Fabric's own \gls{mcp} server.
+Registered with the user's token, the Fabric server let the chatbot list the reports and semantic models of a real Power BI workspace in a single chat turn, with four chained tool calls.
+The same task had needed a browser-automation extraction pipeline in the earlier Closer solution used as baseline in the quality tests (Section~\ref{subsec:qt-lanes}).
+
+Querying the data inside a semantic model was not possible with a vendor server: Microsoft's Power BI \gls{mcp} server returned \texttt{403 FeatureNotAvailable}, because a preview tenant setting is off and cannot be changed without Fabric administrator rights.
+The gateway was therefore extended to \emph{host} servers as well as consume them.
+Two read-only servers were built inside \texttt{chatbot-mcp} with FastMCP and are registered on the gateway exactly like an external server:
+
+\begin{itemize}
+    \item \textbf{Power BI} (\texttt{/mcp/powerbi}). Three tools, to list semantic models, read a model's schema, and run a query, over the Power BI \texttt{executeQueries} REST \gls{api}, forwarding the caller's own Power BI token. The schema is read with the \texttt{INFO.VIEW} functions of the Data Analysis Expressions (DAX) language; only \texttt{EVALUATE} queries are accepted, and results are capped at 100 rows. Because a real semantic model does not fit in the 1,500-character window (one client model has 127 tables and 227 measures), the schema tool takes a search argument and returns the best-ranked tables, columns, and measures in under 1,400 characters.
+    \item \textbf{SQL} (\texttt{/mcp/sql}). Three tools, \texttt{list\_tables}, \texttt{get\_table\_schema}, and \texttt{execute\_sql}, over an Azure SQL database. The service connects with its managed identity, which has read-only rights on the database, so no secret is stored anywhere. The schema tool lists the distinct values of small text columns.
+\end{itemize}
+
+A missing vendor server thus becomes a few generic tools on the same gateway and the same selection path, and not a dedicated pipeline.
+These tools are this work's, not Microsoft's, but they call the same REST \gls{api} that the earlier solution called directly.
+
+One operational problem appeared early.
+When the five-minute tool cache expired, rebuilding the catalogue for four servers took up to 54 seconds, longer than the backend's 10-second discovery timeout, and the turn silently ran without tools and answered that no data was available.
+Cold starts of the gateway and of the data sources change both the cost and the answer of a turn, so every run in this work starts with a warm-up.
+
+
+%%------------------------------------------------------------
+%% SECTION: Langfuse
+%%------------------------------------------------------------
+\section{Langfuse Instrumentation}
+\label{sec:impl-langfuse}
+
+The backend and the \gls{llm} microservice were instrumented with Langfuse~\cite{langfuse2024}, using the managed Langfuse Cloud service.
+Every chat turn produces one \texttt{chat-response} trace, grouped by session and user, which contains the document retrieval, each relevance check, the \gls{mcp} selection rounds and tool calls, and the final generation.
+Side tasks that run outside the turn, such as session titles, sentiment, and suggested questions, produce traces of their own.
+This is the trace on which the cost per query is defined (Section~\ref{subsec:cost-per-query}).
+
+\paragraph{Cross-service traces.}
+The model calls happen in the \gls{llm} microservice, not in the backend that owns the turn.
+The backend sends its trace and span identifiers, and the name and version of the prompt in use, as \texttt{X-Langfuse-*} request headers, and the \gls{llm} service records its generation, with model, token usage, and cost, under that span.
+A first version let the generation become the root of its own trace, named after the LangChain client class; the \gls{llm} service now joins the backend span through the OpenTelemetry context.
+The trace tree was then correct, but the generations still carried no trace name, session, user, or tenant, so filtering cost by any of these would have dropped all of it.
+These attributes are now also forwarded in explicit headers.
+OpenTelemetry baggage would have carried them without new headers, but baggage is sent on every outbound request, including those to external \gls{mcp} servers, and was therefore avoided.
+After the change, every generation checked carried all four attributes.
+
+\paragraph{Prices in euros.}
+Langfuse prices each generation at ingestion from a model definition.
+Its built-in definition did not match the dated model name returned by Azure and uses the provider's global prices, so a custom definition was created for each model at the prices of its Azure deployment.
+The prices are stored in euros, at the US dollar price multiplied by 0.88, the rate implied by every meter of the October Azure bill, so that Langfuse cost compares directly with Azure Cost Management.
+Cache reads and cache writes are priced separately, since on the main model a cache write costs 25 per cent more than plain input.
+
+\paragraph{Prompts, scores, and dashboards.}
+Prompts are fetched from Langfuse by name, with a label per environment, and fall back to the local prompt files, so each generation is linked to the prompt version that produced it.
+Two scores are recorded: the share of retrieved chunks judged relevant, and the user feedback, which attaches to the turn through the trace identifier returned by the chat endpoint.
+Because the Langfuse spans share the OpenTelemetry tracer provider of the services, they also reach Azure Application Insights, which gives per-stage latency on the Azure side.
+Three dashboards were built for O2: cost per query, with cost by pipeline stage (the stage is the prompt name); billing reconciliation, with tokens and cost per model; and latency, errors, and quality.
+
+\paragraph{First checks.}
+On a live \gls{mcp} turn, the cost computed by Langfuse matched a hand calculation from the token counts and the price table exactly (EUR 0.00075, three generations).
+On a five-turn window in the deployed environment, Langfuse counted the same input and output tokens as Azure Monitor (17,606 and 683).
+% TODO: the full O2 evaluation (three-level reconciliation, coverage of the audited call paths) goes
+% in Chapter 5 or in an O2 evaluation section here, once the chapter organisation is agreed (CHG-26).
+These are first checks, not the reconciliation required by O2, which is reported separately.
+
+
+%%------------------------------------------------------------
+%% SECTION: Test Bench and Baseline
+%%------------------------------------------------------------
+\section{Test Bench and Baseline}
+\label{sec:impl-testbench}
+
+The gateway and the instrumentation were first used together in a test bench for comparing ways of answering business questions over structured data.
+The comparison needs a data set that can be shown, a baseline that represents the approach \gls{mcp} is meant to replace, and a way to run every approach on the same questions and measure it with the same tool.
+This section describes what was built for that; the experiments themselves are in Chapter~\ref{cha:evaluation}.
+
+\subsection{Data}
+\label{subsec:qt-data}
+
+The tests ran on US Sales Analysis 2, a public Power BI sample published by Microsoft.
+% TODO: cite the Microsoft sample (no bibliography entry yet).
+It holds 377,741 sales rows from 2018 to 2020, over 20 products, 6 regions, and 51 states, and its model has a single measure, so most aggregations must be written as expressions.
+A public sample was chosen over the client model used in the earliest experiments because that client data cannot be shown in a dissertation, and because anyone with the sample can repeat the tests.
+For the SQL lane, the tables were copied from the semantic model into an Azure SQL database with the same \texttt{executeQueries} \gls{api}; the totals of the copy match the model exactly.
+
+
+\subsection{The Baseline: a RAG+LLM Pipeline}
+\label{subsec:impl-baseline}
+
+The baseline is the pipeline of an earlier Closer solution for questions over Power BI, rebuilt on the sample (Figure~\ref{fig:qt-baseline}).
+In the original, a browser-automation job logged into the Power BI service, exported whole tables and every visual's data into a vector store, and at question time the backend ran one yes-or-no relevance call per retrieved chunk, picked up to five measures, asked the model for one DAX query per measure, ran the queries live, and then answered.
+It is therefore not retrieval alone but text-to-DAX with retrieval.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=\textwidth]{5-Figures/Chapter4/qt-baseline-pipeline}
+    \caption{The RAG+LLM baseline: a batch job copies the Power BI content into a vector store, and every question runs a chain of model calls before the answer.}
+    \label{fig:qt-baseline}
+\end{figure}
+
+Four changes made it usable as a baseline.
+The vector index was built by a script from the sample's tables and visuals, in a MongoDB Atlas cluster with hybrid search, instead of by the browser job.
+The prompts were translated into English.
+The Power BI access token, which lasts about one hour, is sent in a request header and overrides the configured one, so a long run needs no restart.
+And the service was traced in Langfuse, with one trace per question holding the retrieval, each model call, and each DAX query, so that its cost is measured by the same tool as the other lanes.
+Porting it to the models of the tests needed three further changes, described with the results (Section~\ref{sec:qt1}).
+Neither the original nor the rebuilt pipeline was tuned for the sample.
+
+\subsection{Lanes}
+\label{subsec:qt-lanes}
+
+Four lanes answer the same questions (Table~\ref{tab:qt-lanes}).
+All of them run in the thesis environment, with the same model in every lane of a run; in the \gls{mcp} lanes the same model also selects the tools.
+Both \gls{mcp} lanes skip document retrieval, through a request flag added to the backend, so their latency contains only the tool loop and the model calls.
+
+\begin{table}[ht]
+\centering
+\caption{Lanes of the quality tests.}
+\label{tab:qt-lanes}
+\begin{tabular}{@{}l p{0.72\linewidth}@{}}
+\toprule
+\textbf{Lane} & \textbf{What answers the question} \\
+\midrule
+LLM only & The bare question, sent to the model with no prompt, tools, or data. A contamination check: the model should not know the figures. \\
+RAG+LLM & The earlier Closer solution, adapted to the sample: retrieval over an index of the model's tables and visuals, a relevance check per chunk, then the model writes and runs DAX queries before answering (Figure~\ref{fig:qt-baseline}). \\
+MCP+DAX & Maestro's backend with the hosted Power BI server: the model reads the schema and writes DAX through the tool loop. \\
+MCP+SQL & Maestro's backend with the hosted SQL server over the copy of the data. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Model Routes}
+\label{subsec:impl-models}
+
+The framework reaches a model through a route in the \gls{llm} microservice, chosen in the backend by the model name of the request.
+A route per provider was added so that the same lanes could run on models from three providers: the Azure OpenAI deployment behind the default route, models deployed in Azure AI Foundry (DeepSeek-V4.1-Flash and Mistral Medium 3.5), and Claude Sonnet 5.5, which is served by a second Foundry resource through the Anthropic Messages \gls{api} because the shared resource cannot host it.
+Any model name that is not an OpenAI one goes to the Foundry route, and the same model also selects the \gls{mcp} tools.
+The baseline received the same model setting through a request header.
+Each model has a price entry in Langfuse in euros (Section~\ref{sec:impl-langfuse}).
+Each provider has its own parameter limits: the default model and Claude Sonnet 5.5 reject a temperature, and reasoning is controlled by a different setting for each family.
+Settings can therefore be set per environment through app settings, read before the shared configuration store, and the settings actually sent with each call are recorded in Langfuse.
+% TODO (writesheet CHG-23): confirm the settings route against the final code before submission.
+
+\subsection{Test Runner}
+\label{subsec:impl-runner}
+
+A runner asks every question of a lane, in turn, through the same endpoint a user would use.
+For an \gls{mcp} lane it registers only that lane's server on the gateway.
+It scores each answer (Section~\ref{subsec:qt-scoring}), saves the run after every question so that an interrupted run can resume, and refreshes the Power BI token before it expires.
+Each run is stored as an evidence file with every answer, its score, the time taken, and the versions and settings of the services that produced it.
+A second script joins each answer to its Langfuse trace, reads the cost, tokens, and latency from the observations \gls{api}, and records the run as a Langfuse dataset experiment, so that lanes can be compared in Langfuse as well as in the evidence files.

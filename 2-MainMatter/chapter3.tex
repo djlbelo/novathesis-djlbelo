@@ -40,8 +40,7 @@ integration and delivery are handled through Azure DevOps Pipelines.
 The framework is implemented in Python~3.12 using FastAPI, LangChain, and
 Streamlit.
 As discussed in Section~\ref{sec:orchestration-frameworks}, LangChain provides
-Maestro's current orchestration primitives, a design decision that directly
-informs O4.
+Maestro's current orchestration primitives.
 Before this work, the platform decomposed into four core runtime microservices,
 three user-facing surfaces, and two platform-layer repositories; this work adds
 a fifth core runtime service, the \gls{mcp} gateway (\texttt{chatbot-mcp}).
@@ -66,7 +65,7 @@ Platform &
 \end{tabular}
 
 \smallskip
-{\footnotesise\textsuperscript{*} Added by this work (O1); not part of the pre-intervention platform.}
+{\footnotesize\textsuperscript{*} Added by this work (O1); not part of the pre-intervention platform.}
 \end{table}
 
 This research focuses on the core runtime microservices - the four original
@@ -87,9 +86,9 @@ standalone script with no shared primitive for branching, parallelism, or
 execution tracing.
 As established in Sections~\ref{subsec:rag_survey}
 and~\ref{sec:orchestration-frameworks}, this is characteristic of
-Naive-to-Advanced \gls{rag} pipelines that predate composable agent-graph runtimes;
-O4 addresses it by refactoring the orchestrators as reusable LangGraph
-graphs~\cite{chase2022langchain}.
+Naive-to-Advanced \gls{rag} pipelines that predate composable agent-graph runtimes.
+Re-composing the orchestrators as agent graphs is outside the scope of this
+work.
 The \gls{rag} path is therefore a fixed pipeline: it has no thought-and-action
 loop, and only the tool-selection rounds introduced with \gls{mcp} (Section~\ref{subsec:connectivity})
 iterate in a \gls{react}-like manner.
@@ -135,7 +134,7 @@ This service provides a pluggable transactional data layer for chat history,
 session metadata, document records, and suggested questions, toggling between
 Azure Cosmos DB and MongoDB Atlas via a single \texttt{DATABASE} environment
 variable behind a shared \gls{api} surface.
-It is not targeted by any of the four objectives but is an operational
+It is not targeted by any of the three objectives but is an operational
 dependency of the backend orchestrator throughout the evaluation experiments.
 
 \paragraph{\gls{mcp} Gateway (\texttt{chatbot-mcp}).}
@@ -215,7 +214,7 @@ context.
 DSR prescribes an iterative cycle of problem identification, artifact design,
 construction, and rigorous evaluation conducted in close collaboration with the
 environment that defines the problem.
-This is appropriate here for the same reasons detailed in Section~\ref{sec:objectives} in Chapter~\ref{cha:introduction}: the contributions - an \gls{mcp} integration layer, observability pipeline, cost-reduction mechanisms, and a composable orchestration runtime - must be assessed on the real architecture to establish their validity.
+This is appropriate here for the same reasons detailed in Section~\ref{sec:objectives} in Chapter~\ref{cha:introduction}: the contributions - an \gls{mcp} integration layer, observability pipeline, and cost-reduction mechanisms - must be assessed on the real architecture to establish their validity.
 The Maestro services on Microsoft Azure serve simultaneously as engineering
 substrate and experimental environment. Experiments run on a dedicated thesis
 deployment of the same services, not on a client production system, and the
@@ -226,7 +225,7 @@ experimental groups to be run under identical conditions.
 \subsection{Dependency Ordering and Research Phases}
 \label{subsec:phases}
 
-The four objectives are addressed in an order that respects their dependency
+The three objectives are addressed in an order that respects their dependency
 structure.
 O1 (\gls{mcp} integration) is architecturally independent and proceeds in parallel
 with the instrumentation work of O2.
@@ -234,11 +233,6 @@ O2 (cost telemetry pipeline) is a \textit{hard prerequisite} for O3: without a
 quantitative production baseline of token cost, latency, and output quality
 there is neither a principled basis for selecting cost-reduction techniques nor
 a reference against which their effect can be measured.
-O4 (composable agent graphs) is conditional on O3 being substantially complete.
-If pursued, it reuses the Langfuse instrumentation established in
-O2 for its trace-coverage evaluation, a deliberate architectural decision that
-avoids maintaining parallel instrumentation pipelines, as described in
-Section~\ref{sec:genai-ops-governance}~\cite{langfuse2024}.
 
 Each objective follows three phases: \textit{design}, in which the target
 architecture and tooling are specified; \textit{implementation}, in which the
@@ -271,6 +265,13 @@ dimensions.
 The resulting cost baseline is validated against the corresponding Azure
 billing invoice before any O3 intervention begins, establishing its credibility
 as an evaluation reference.
+The telemetry is designed to cover five dimensions: (i) per-invocation input,
+output, and total token counts, with the resulting monetary cost per model;
+(ii) attribution of cost to tenant, agent, workflow, prompt template, and
+\gls{rag} pipeline stage; (iii) cache behaviour, including semantic-cache hit and
+miss rates and their effect on token consumption; (iv) latency, throughput, and
+error rate correlated with cost; and (v) time-series aggregation supporting
+budget enforcement, anomaly detection, and trend analysis.
 
 \paragraph{O3 - Cost Reduction via Tokenomics Optimisation.}
 The techniques implemented under O3 are selected from the production usage
@@ -284,17 +285,6 @@ models via LangChain model routing~\cite{chen2023frugalgpt}.
 Prompt compression via LLMLingua~\cite{jiang2023llmlingua} is evaluated as a
 complementary technique targeting the representation layer.
 At least two techniques are implemented and empirically compared.
-
-\paragraph{O4 - Composable Agent Graph Orchestration.}
-Maestro's purpose-built orchestrators are refactored as reusable LangGraph
-graphs, sharing the Langfuse observability stack established in
-O2~\cite{chase2022langchain}.
-At least two production workflows with structurally distinct topologies are
-refactored - one sequential and one with conditional branching or parallelism -
-demonstrating that the LangGraph pattern is expressive enough for diverse
-real-world cases.
-The refactored graphs are accompanied by unit tests, replacing the untested
-hand-crafted implementations.
 
 \subsection{Evaluation Strategy}
 \label{subsec:evaluation}
@@ -324,13 +314,6 @@ experimental and control quality distributions are sufficiently close to be
 indistinguishable - whereas a non-significant $t$-test only fails to detect a
 difference and cannot, on its own, support a positive claim of quality
 preservation~\cite{lakens_scheel_isager_2018}.
-
-\paragraph{O4.}
-The orchestration artifacts are evaluated on refactoring at least two workflows
-with structurally distinct topologies, achieving substantial Langfuse trace
-coverage of execution steps, reducing lines of code relative to the original
-hand-crafted implementations, and adding unit tests where the originals had
-none.
 
 \subsection{Cost per Query}
 \label{subsec:cost-per-query}

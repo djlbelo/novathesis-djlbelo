@@ -9,22 +9,21 @@
 \label{cha:introduction}
 
 %%------------------------------------------------------------
-%% SECTION: Context & Motivation
+%% SECTION: Context and Problem Statement
 %%------------------------------------------------------------
-\section{Context \& Motivation}
+\section{Context and Problem Statement}
 \label{sec:context-motivation}
+\label{sec:Problem-Statement}
 
-As enterprise adoption of \acrfull{genai} transitions from exploratory pilots to sustained production use, organisations face a growing set of operational challenges that existing frameworks do not fully address. The rapid proliferation of \acrfull{llm}-based capabilities has exposed critical gaps in how intelligent applications are built, integrated, and governed in production environments: fragmented tool connectivity, limited cost visibility, and insufficient orchestration flexibility \cite{brown2020gpt3}.
+As enterprise adoption of \acrfull{genai} transitions from exploratory pilots to sustained production use, organisations of every kind - consultancies, private companies, public bodies - build their own solutions on \acrfull{llm}-based capabilities and meet largely the same operational challenges \cite{brown2020gpt3}. Orchestration libraries such as LangChain and LangGraph \cite{chase2022langchain} are the current state of the art for composing models, tools, and retrieval, but connecting them to an organisation's own systems keeps producing bottlenecks and interoperability problems, and little of the cost they generate can be seen or attributed. The work presented here attempts to tackle this operational landscape, focusing on two problems that any production \gls{genai} framework faces.
 
-It is precisely in this operational landscape that the present work is situated. The research is grounded in a concrete production-made platform that materialises these requirements in day-to-day production use: Maestro, an enterprise \gls{genai} framework developed at Closer Consulting, designed for multi-cloud environments and operated on Microsoft Azure. Maestro was conceived to address the operational realities outlined above by providing a structured layer for deploying and managing \gls{genai} workloads across heterogeneous cloud infrastructure. Because it is designed to be instantiated across distinct production environments, the framework must be simultaneously adaptable and robust: it should accommodate diverse model providers, integration patterns, and infrastructure configurations without requiring fundamental redesign at each deployment.
+\paragraph{Problem 1 - Fragmentation of connectivity (motivates O1).}
+\gls{genai} systems consume data from databases, cloud services, analytics platforms, and enterprise \acrfullpl{api}, and they use the capabilities of external technical tools. These connections are usually bespoke connectors, with no shared contract governing how an \gls{llm} discovers and invokes them. Integration effort is repeated for every new service, the code is coupled to the provider being consumed, and the system is difficult to port across deployments \cite{anthropic2024mcp}. The \acrfull{mcp}, introduced by Anthropic in 2024, proposes an open protocol that standardises how \gls{llm} hosts discover and invoke external tools and resources \cite{anthropic2024mcp, modelcontextprotocol2024}. Its integration into production-grade frameworks, including reusable client implementations across cloud platforms, has however received limited empirical treatment~\cite{thoughtworks_radar_2025,ieee_mcp_healthcare_2025}.
 
-Despite this ambition, three concrete problems currently limit the framework's effectiveness in production. First, tool and service integration remains brittle. In the absence of a standardised connectivity protocol, each new data source or capability requires bespoke integration work, increasing development overhead and reducing portability across deployments \cite{anthropic2024mcp}. The \acrfull{mcp}, introduced by Anthropic in 2024, offers a compelling solution to this problem by defining a universal interface through which \gls{llm} hosts can discover and invoke external tools and resources \cite{anthropic2024mcp}. Integrating \gls{mcp} into Maestro would enable a plug-and-play connectivity model that scales across production environments without duplicating integration effort.
+\paragraph{Problem 2 - Absence of cost observability and reduction (motivates O2 and O3).}
+\gls{llm} costs are usually consolidated under a shared cloud bill, with no detail per agent, workflow, or request type. Without telemetry at the level of individual invocations, teams cannot identify inefficient patterns, enforce budget boundaries, or demonstrate the cost-effectiveness of \gls{genai} capabilities to stakeholders \cite{wu2022sustainable}. The same gap blocks cost reduction. The literature offers prompt compression \cite{jiang2023llmlingua, pan2024llmlingua2}, semantic caching \cite{bang2023gptcache}, dynamic model routing \cite{chen2023frugalgpt}, and \acrfull{rag} pipeline optimisation \cite{gao2023ragsurvey}, but none of them can be chosen on principled grounds before the production workload has been measured. Instrumentation (O2) is therefore a prerequisite for any cost-reduction work (O3), and their combined absence is a barrier to responsible scaling \cite{a16z2024llmflation}.
 
-Second, cost observability is severely constrained. In the current deployment context, \gls{llm} infrastructure costs are consolidated under shared cloud resources, with no segmentation by agent, workflow, or request type. This architectural reality makes it impossible to attribute expenditure to specific system components, which in turn prevents principled optimisation decisions. Without granular cost telemetry in terms of token consumption at the level of individual invocations, teams operating Maestro in production cannot identify inefficient patterns, enforce budget boundaries, or demonstrate the cost-effectiveness of \gls{genai} capabilities to stakeholders \cite{wu2022sustainable}. The absence of cost observability is not merely an inconvenience; it is a structural barrier to responsible scaling.
-
-Third, multi-agent orchestration within Maestro lacks the composability required to support complex, interdependent workflows. As \gls{genai} applications grow in scope, they increasingly require the coordination of specialised agents operating in parallel or in structured sequences. Current orchestration approaches do not provide sufficient primitives for expressing these dependencies reliably, which constrains the range of applications that can be built on top of the framework \cite{wang2023survey}.
-
-This dissertation addresses these three problems by proposing a unified and operationally grounded approach. Concretely, the work extends Maestro along three architectural axes: (i) the design and implementation of an \gls{mcp} integration layer, composed of a gateway service and a tool-use agent in the backend, that replaces the current set of bespoke connectors with a standardised, plug-and-play integration model; (ii) the instrumentation of the platform with a unified \gls{llm} and infrastructure cost telemetry pipeline, enabling per-invocation token and cost accounting; and (iii) the refactoring of multi-agent workflows around a composable agent-graph orchestration runtime. Together, these extensions are accompanied by a methodology for evaluating production-oriented \gls{genai} infrastructure under operationally realistic conditions.
+This dissertation addresses these two problems with an \gls{mcp}-based integration layer, a unified cost telemetry pipeline, and data-driven cost-reduction techniques, and evaluates them on a production-grade framework, Maestro (Section~\ref{sec:institutional-context}). The problems and the proposals are not specific to it.
 
 
 %%------------------------------------------------------------
@@ -33,39 +32,11 @@ This dissertation addresses these three problems by proposing a unified and oper
 \section{Institutional Context}
 \label{sec:institutional-context}
 
-The research presented in this dissertation emerges from a partnership between the Department of Computer Science at NOVA School of Science and Technology (NOVA FCT) and Closer Consulting, which serves as the main industrial collaborator. As the author, I have assumed a dual role - both as an academic researcher and as an active practitioner within Closer Consulting - enabling unique integration of theoretical inquiry and practical implementation. 
+The research presented in this dissertation emerges from a partnership between the Department of Computer Science at NOVA School of Science and Technology (NOVA FCT) and Closer Consulting, the main industrial collaborator. As the author, I have a dual role, as an academic researcher and as an active practitioner at Closer Consulting, which allowed theoretical inquiry and practical implementation to be integrated.
+% TODO (writesheet ADV-7): check the claim below against the related-work citations before keeping it.
+This dual role also motivates the work: academic results on connectivity protocols, observability, and cost reduction are seldom validated on the framework a company actually operates, and this dissertation narrows that gap by implementing and measuring them on one.
 
-Closer Consulting is responsible for the design, development, and maintenance of the Maestro \gls{genai} framework, which represents both the technical foundation and the core object of study of this work, functioning simultaneously as the starting point, the engineering substrate on which contributions are built, and the environment in which they are evaluated. Throughout the research process, I have had full access to Maestro's source code, deployment pipelines, and Azure environments, which made it possible to build and measure the contributions on the same architecture that serves production workloads~\cite{closer2025maestro}. The experiments themselves were run on a dedicated thesis environment, a separate Azure deployment of the same services, and not on client production systems, for reasons of data confidentiality and experimental control (Section~\ref{sec:methodology}).
-
-This collaboration shapes the research agenda directly: architectural decisions, implementation choices, and evaluation metrics are grounded in enterprise constraints, which keeps the research close to production practice.
-
-
-%%------------------------------------------------------------
-%% SECTION: Problem Statement
-%%------------------------------------------------------------
-\section{Problem Statement}
-\label{sec:Problem-Statement}
-
-Despite the growing maturity of enterprise \gls{genai} development, frameworks designed for production use continue to face a set of structural limitations that constrain their scalability, operational efficiency, and portability across deployment environments. This section identifies the three core challenges that motivate the present work, all of which are grounded in the operational reality of Maestro, a framework for enterprise \gls{genai} applications in multi-cloud environments developed at Closer Consulting \cite{closer2025maestro}. Each challenge is mapped explicitly to one or more of the four research objectives stated in Section~\ref{sec:objectives}: Challenge~1 motivates O1, Challenge~2 motivates jointly O2 and O3, and Challenge~3 motivates O4.
-
-\paragraph{Challenge 1 - Fragmentation of connectivity (motivates O1).}
-The first challenge concerns the standardisation of tool and service integration. Modern enterprise \gls{genai} systems are required not only to consume data from a wide variety of sources - databases, cloud services, analytics platforms, and enterprise \acrfullpl{api} - but also to integrate with the capabilities exposed by external technical tools and \glspl{api} across heterogeneous infrastructure. In Maestro's current architecture, every connection of this kind is implemented as a bespoke connector, with no shared interface contract governing how tools and resources are discovered or invoked by the underlying \gls{llm} \cite{closer2025maestro}. In the absence of such a shared protocol, integration effort is repeated for every new service, the resulting code becomes tightly coupled to the specific provider being consumed, and the system as a whole is difficult to port across deployments without substantial rework - undermining Maestro's multi-cloud design goals. The \gls{mcp}, introduced by Anthropic in 2024, proposes a universal, open protocol that standardises how \gls{llm} hosts discover and invoke external tools and resources \cite{anthropic2024mcp, modelcontextprotocol2024}. However, the integration of \gls{mcp} into production-grade \gls{genai} frameworks - including the definition of reusable client implementations across cloud platforms - remains an open engineering challenge with limited empirical treatment in the literature~\cite{thoughtworks_radar_2025,ieee_mcp_healthcare_2025}.
-
-\paragraph{Challenge 2 - Absence of cost observability (motivates O2 and O3).}
-The second challenge concerns cost observability and operational efficiency. In the current deployment context of Maestro, \gls{llm} costs are consolidated under a shared cloud bill, with no detail per agent, workflow, or request type. In its pre-intervention state, the framework performed no form of cost or token-consumption analysis: there is no mechanism to determine what costs most, no means of attributing expenditure to specific system components, and consequently no way to justify the investment in \gls{genai} capabilities to stakeholders \cite{wu2022sustainable}. Beyond this lack of segmentation, several technical dimensions of cost observability are also absent and are nonetheless essential for the projects built on top of the framework. These dimensions span the full \acrfull{rag} pipeline, namely:
-%
-\begin{enumerate}
-    \item per-invocation accounting of input, output, and total token counts, together with the resulting monetary cost per model;
-    \item attribution of those costs to the originating tenant, agent, workflow, prompt template, and \gls{rag} pipeline stage;
-    \item observability of cache behaviour, including semantic-cache hit and miss rates and their effect on token consumption;
-    \item latency, throughput, and error-rate signals correlated with cost, so that performance and expenditure can be reasoned about jointly; and
-    \item time-series aggregation that supports budget enforcement, anomaly detection, and longitudinal cost trend analysis.
-\end{enumerate}
-%
-This absence is not merely a financial inconvenience: it is a structural barrier to making data-driven decisions about which optimisation techniques to apply. Without granular telemetry at the level of individual invocations it is impossible to characterise the production workload - query repetition rate, dominant prompt patterns, average completion length per agent, distribution of model usage - and therefore impossible to select cost-reduction techniques on principled grounds. For this reason, instrumentation (O2) is treated as a hard prerequisite for any cost-reduction work (O3) rather than as a parallel concern. The literature describes a broader set of techniques relevant to O3 - including prompt compression \cite{jiang2023llmlingua, pan2024llmlingua2}, semantic caching \cite{bang2023gptcache}, dynamic model routing \cite{chen2023frugalgpt}, and \gls{rag} pipeline optimisation \cite{gao2023ragsurvey} - none of which had been evaluated or implemented within Maestro before this work. A subset of these techniques is examined in this dissertation; the comparison with prior work is made in the evaluation chapter (Chapter~\ref{cha:evaluation}), where the approach adopted here is positioned both qualitatively and, when possible, quantitatively against the techniques discussed above. The combined lack of measurement infrastructure and applied optimisation represents a compounded barrier to responsible scaling in production \cite{a16z2024llmflation}.
-
-\paragraph{Challenge 3 - Orchestration without composability (motivates O4).}
-The third challenge concerns orchestration composability for multi-agent workflows. As \gls{genai} applications evolve from single-turn question-answering systems towards complex, multi-step reasoning pipelines, the need for robust multi-agent orchestration primitives becomes increasingly critical \cite{wang2023survey}. These can vary from simple sequence execution to complex conditional branching and parallel processing. Maestro's agents, however, have been built case by case - for sentiment analysis, session summarisation, relevance checking, and similar tasks - without a shared structural model \cite{closer2025maestro}. Adding a new functionality therefore requires modifying existing code rather than composing new behaviour from reusable units, which limits the range of expressible workflows, prevents component reuse, and offers no standard mechanism for inter-agent communication, controlled parallelism, or delegation of subtasks across agents. Equally important, the current implementation provides no execution tracing of what each agent does at runtime: there is no per-step record of inputs, outputs, intermediate decisions, or tool invocations, which makes debugging and quality assurance disproportionately difficult in production and prevents any systematic analysis of where workflows succeed or fail. As a consequence, the framework cannot readily support the class of complex, interdependent multi-agent applications that are increasingly demanded in enterprise settings \cite{wang2023survey}.
+Closer Consulting delivers \gls{genai} projects for its clients. Maestro, an enterprise \gls{genai} framework, grew out of these projects as a reusable base that accelerates the development of agents, and Closer maintains it~\cite{closer2025maestro}. Maestro is the framework on which the contributions are built and evaluated. Throughout the research I had full access to its source code, deployment pipelines, and Azure environments, which made it possible to build and measure the contributions on the same architecture that serves production workloads. The experiments themselves were run on a dedicated thesis environment, a separate Azure deployment of the same services, and not on client production systems, for reasons of data confidentiality and experimental control (Section~\ref{sec:methodology}).
 
 
 %%------------------------------------------------------------
@@ -74,122 +45,30 @@ The third challenge concerns orchestration composability for multi-agent workflo
 \section{Objectives}
 \label{sec:objectives}
 
-Four research objectives address the structural limitations identified in
-Section~\ref{sec:Problem-Statement}. Each is stated as a concrete, measurable
-outcome with explicit success criteria and a designated primary toolset. The
-objectives are not equally independent, and the dependency structure is the
-same in every chapter of this document. O1 is self-contained and can proceed in
-parallel with O2. O2 is a hard prerequisite for O3, as it establishes the cost
-and quality baseline against which every cost-reduction technique is measured.
-O3 carries the cost-reduction goals that are central to this dissertation. O4
-is conditional: it is pursued only if time remains after O3 is substantially
-complete, as it is an independent architectural improvement rather than a
-dependency of O3.
+Three research objectives address the problems identified in Section~\ref{sec:context-motivation}. Each is stated as a measurable outcome with explicit success criteria. They are pursued on Maestro, which is built with current technology and practices and is therefore a fair test bed for the proposal. O1 is self-contained and proceeds in parallel with O2. O2 is a hard prerequisite for O3, as it establishes the cost and quality baseline against which every cost-reduction technique is measured.
 
-Although Maestro is designed for multi-cloud deployment, the implementation
-work undertaken in this dissertation is carried out against a single concrete
-cloud environment, namely Microsoft Azure, which is the environment in which
-the framework is operated. Objectives and contributions are therefore framed in
-terms of the artefacts produced on Azure and the architectural patterns that
-emerge from them, rather than claims of equivalence across cloud providers.
-Measurements are taken on a dedicated thesis environment, a separate deployment
-of the same services (Section~\ref{sec:methodology}). Where the evidence does
-not support a stated outcome, the limitation is reported explicitly instead of
-being hedged.
+Although Maestro is designed for multi-cloud deployment, the implementation is carried out on Microsoft Azure, where the framework is operated. Objectives and contributions are therefore framed in terms of the artefacts produced on Azure and the patterns that emerge from them, and not as claims of equivalence across cloud providers. Where the evidence does not support a stated outcome, the limitation is reported explicitly.
 
-\textbf{O1 - \gls{mcp} integration.} The first objective is to introduce,
-end-to-end, the \gls{mcp} into Maestro as a first-class connectivity
-primitive~\cite{anthropic2024mcp, modelcontextprotocol2024}. The integration
-is built as a gateway microservice, which discovers and invokes the tools of
-external \gls{mcp} servers - such as MongoDB, Microsoft Learn, and Fabric MCP -
-and of servers hosted by the gateway itself, together with a tool-use agent in
-the backend that selects the tools for each turn. Maestro consumes these
-servers without bespoke per-provider integration code, relying solely on
-protocol-level discovery and invocation.
+\textbf{O1 - \gls{mcp} integration.} Introduce the \gls{mcp} into Maestro as a first-class connectivity primitive~\cite{anthropic2024mcp, modelcontextprotocol2024}. A gateway microservice discovers and invokes the tools of external \gls{mcp} servers - such as MongoDB, Microsoft Learn, and Fabric MCP - and of servers it hosts itself, and a tool-use agent in the backend selects the tools for each turn, so that no per-provider integration code is needed. The objective is fulfilled when automated integration tests invoke external \gls{mcp} tools with no provider-specific adapter in the path, supported by a proof of concept for each integrated server.
 
-\textbf{O2 - Unified cost telemetry pipeline.} The second objective is to
-instrument Maestro so that, for every \gls{llm} invocation, the platform
-automatically records cost, execution trace, and output quality, thereby
-producing the first quantitative baseline for the platform. To the best of the
-author's knowledge, no equivalent cost-observability pipeline existed for
-Maestro, and this baseline is a hard prerequisite for the cost-reduction work
-undertaken in O3. Langfuse serves as the \gls{llm} observability layer, while
-Azure Monitor aggregates infrastructure-level signals via OpenTelemetry,
-providing a unified operational view across both \gls{llm} and compute
-dimensions on the Azure-hosted deployment of Maestro.
+\textbf{O2 - Unified cost telemetry pipeline.} Instrument Maestro so that every \gls{llm} invocation records cost, execution trace, and output quality, producing the first quantitative baseline for the platform. Langfuse is the \gls{llm} observability layer, and Azure Monitor aggregates infrastructure-level signals via OpenTelemetry.
 % TODO (writesheet INC-18): the proposal sampled quality with RAGAS; the quality tests run so far
 % score answers against DAX-verified truth. Decide whether RAGAS stays in the O2 and O3 criteria.
-Output quality is sampled using the \acrfull{ragas} evaluation
-framework - a reference-free suite of metrics assessing faithfulness, answer relevance, and retrieval quality~\cite{es2023ragas}. The objective is considered fulfilled when
-(i) \gls{llm} invocation paths are identified in the
-Maestro code base through a static audit and are instrumented via Langfuse; (ii) each invocation exports
-its cost per request, its execution trace, and, in sampling mode, its \gls{ragas}
-quality score; (iii) the cost reported by Langfuse reconciles with Azure billing at three levels: token counts against Azure Monitor, unit prices against the prices billed, and the resulting cost against the cost reconstructed from Azure Monitor tokens and billed unit prices, with less than five per cent deviation. The reconciliation is made at deployment level, and not against the invoice as a whole, because the invoice cannot be split by model deployment and the model resource is shared with other consumers; and (iv) the baseline
-is available before any O3 intervention begins.
+Output quality is sampled with the \acrfull{ragas} framework~\cite{es2023ragas}. The objective is fulfilled when (i) the \gls{llm} invocation paths found by a static audit of the code base are instrumented; (ii) each invocation exports cost, trace, and, in sampling mode, a quality score; (iii) the cost reported by Langfuse reconciles with Azure billing at three levels - token counts, unit prices, and resulting cost - with less than five per cent deviation, at deployment level because the invoice cannot be split by model deployment; and (iv) the baseline is available before any O3 intervention begins.
 
-\textbf{O3 - Cost reduction via tokenomics optimisation.} The third objective
-is to implement and empirically compare at least two complementary
-cost-reduction techniques, selected on the basis of the patterns identified in
-the O2 baseline rather than chosen a priori. The selection is therefore
-data-driven: a workload exhibiting a high query repetition rate motivates
-semantic caching, whereas a workload dominated by simple queries motivates
-cascade routing towards smaller models. The candidate techniques are prompt
-compression via LLMLingua~\cite{jiang2023llmlingua}, semantic caching via
-MongoDB Atlas Semantic Cache or Azure Managed Redis (conceptually grounded in
-GPTCache~\cite{bang2023gptcache}), and cascade routing via LangChain model
-routing~\cite{chase2022langchain} (inspired by the FrugalGPT cascade
-strategy~\cite{chen2023frugalgpt}). To structure this analysis, a \emph{three-layer tokenomics framework} - presented in detail in Section~\ref{subsec:tokenomics-practice} - decomposes the cost of a \gls{genai}
-invocation into the model layer (which model answers the request), the
-retrieval layer (whether a call is needed at all, and how much context
-accompanies it), and the representation layer (how many tokens each call
-carries); each candidate technique targets a different layer of this
-framework. Provider-side prompt caching is already active in the baseline, so
-it is treated as part of the baseline and tuned, not evaluated as a new technique.
+\textbf{O3 - Cost reduction via tokenomics optimisation.} Implement and compare at least two complementary cost-reduction techniques, selected from the patterns in the O2 baseline and not chosen a priori: semantic caching for repeated queries~\cite{bang2023gptcache}, cascade routing towards smaller models for simple queries~\cite{chen2023frugalgpt, chase2022langchain}, and prompt compression~\cite{jiang2023llmlingua}. Each targets one layer of the three-layer tokenomics framework of Section~\ref{subsec:tokenomics-practice} (model, retrieval, representation). Provider-side prompt caching is already active in the baseline, so it is tuned and not evaluated as a new technique.
 % TODO (writesheet INC-16): fix the reduction target, the TOST margin, alpha and sample size
 % before O3 runs, and state them here and in Section~\ref{subsec:evaluation}.
-The objective is considered fulfilled when (i) the selected techniques achieve a reduction in cost per query (defined in Section~\ref{subsec:cost-per-query}) relative to the O2 baseline, with the target fixed before the experiment runs; (ii) quality equivalence relative to the baseline is demonstrated on \gls{ragas} faithfulness and
-answer relevance scores via Two One-Sided Tests (TOST)~\cite{lakens_2017_tost}, with the equivalence margin and sample size also fixed beforehand; and (iii) the evaluation is conducted on a replay set of queries,
-partitioned into a control group and an experimental group over the same time window. TOST is
-adopted in preference to a standard two-sample $t$-test because the research
-question is one of equivalence - showing that the experimental and control
-distributions are sufficiently close to be considered indistinguishable -
-whereas a non-significant $t$-test only fails to detect a difference and
-cannot, on its own, support a positive claim of quality
-preservation~\cite{lakens_scheel_isager_2018}.
-
-\textbf{O4 - Composable agent graph orchestration.} The fourth objective is
-to refactor Maestro's agents as reusable, testable
-LangGraph~\cite{chase2022langchain} graphs, sharing the same observability
-stack as O2. LangGraph is selected for three reasons that are architecturally
-significant. First, Maestro already uses LangChain~\cite{chase2022langchain}
-in production; LangGraph is LangChain's native graph orchestration runtime,
-making it an extension of the existing stack rather than a replacement, and
-thereby minimising migration risk. Second, Azure AI Foundry natively hosts
-LangGraph agents, preserving alignment with the existing Azure infrastructure.
-Third, Langfuse integrates natively with LangGraph, so that O2 and O4 share a
-single observability stack - a deliberate architectural decision that
-eliminates the cost and complexity of maintaining parallel observability
-pipelines, rather than a limitation imposed by tooling. The objective is
-considered fulfilled when (i) at least two production workflows have been
-refactored as LangGraph graphs with structurally distinct topologies - one
-sequential and one with conditional branching or parallelism - demonstrating
-that the LangGraph pattern is expressive enough for diverse real-world cases;
-(ii) trace coverage of execution steps is achieved
-via Langfuse; (iii) a reduction in the number of lines of code
-is achieved relative to the original hand-crafted implementations; and (iv)
-the refactored agents are accompanied by unit tests, where the original
-implementations had none.
+The objective is fulfilled when (i) the techniques reduce the cost per query (Section~\ref{subsec:cost-per-query}) relative to the O2 baseline, with the target fixed beforehand; (ii) quality equivalence is shown on \gls{ragas} faithfulness and answer relevance through Two One-Sided Tests (TOST)~\cite{lakens_2017_tost}, with margin and sample size also fixed beforehand; and (iii) the evaluation runs on a replay set of queries split into a control and an experimental group over the same time window.
 
 
 %%------------------------------------------------------------
-%% SECTION: Expected Contribution
+%% SECTION: Contributions
 %%------------------------------------------------------------
-\section{Expected Contributions}
+\section{Contributions}
 \label{sec:expected-contribution}
 
-Pursuing the four research objectives stated in
-Section~\ref{sec:objectives} is expected to produce the following five
-original contributions:
+This work makes the following contributions:
 
 \begin{itemize}
 
@@ -200,37 +79,35 @@ original contributions:
 
     \item \textbf{Unified \gls{llm} observability pipeline.} The first
     integrated observability pipeline for Maestro, covering cost per
-    invocation, multi-step agent execution traces, and output quality scores,
-    implemented via Langfuse and Azure Monitor over OpenTelemetry and
-    validated against Azure billing data through a three-level reconciliation.
+    invocation, execution traces, and output quality scores, implemented via
+    Langfuse and Azure Monitor over OpenTelemetry and validated against Azure
+    billing data through a three-level reconciliation.
 
     \item \textbf{Empirical benchmarks of cost-reduction techniques.} A
-    statistically rigorous evaluation (TOST) of at least two
-    tokenomics techniques selected on the basis of the measured baseline,
-    conducted on a replay set of queries with control and experimental groups
-    run in the same time window.
+    statistically rigorous evaluation (TOST) of at least two tokenomics
+    techniques selected on the basis of the measured baseline, conducted on a
+    replay set of queries with control and experimental groups run in the same
+    time window.
 
-    \item \textbf{Quantitative \acrfull{llmops} baseline.} A measured
-    baseline of token cost, latency, and quality for a \gls{rag} system built
-    from Maestro's services on Azure, with cost attributed to pipeline stages,
-    acting both as a hard prerequisite for O3 and as a reproducible evaluation
+    \item \textbf{Quantitative \acrfull{llmops} baseline.} A measured baseline
+    of token cost, latency, and quality for a \gls{rag} system built from
+    Maestro's services on Azure, with cost attributed to pipeline stages,
+    acting both as a prerequisite for O3 and as a reproducible evaluation
     reference for future comparative studies~\cite{es2023ragas}.
 
-    \item \textbf{Reference architecture for composable, observable, and
-    cost-aware \gls{genai} frameworks.} A documented design pattern for enterprise
-    \gls{genai} orchestration, designed for multi-cloud environments and
-    implemented on Azure, comprising
-    composable LangGraph agent graphs (if O4 is reached), a shared Langfuse and OpenTelemetry
-    observability stack, and data-driven cost optimisation - applicable
-    beyond the Maestro platform.
+    \item \textbf{Reference architecture for observable, cost-aware
+    \gls{genai} frameworks.} A documented design pattern comprising \gls{mcp}
+    integration, a shared Langfuse and OpenTelemetry observability stack, and
+    data-driven cost optimisation, designed for multi-cloud environments,
+    implemented on Azure, and applicable beyond the Maestro platform.
 
 \end{itemize}
 
 
 %%------------------------------------------------------------
-%% SECTION: Structure
+%% SECTION: Thesis Outline
 %%------------------------------------------------------------
-\section{Structure}
+\section{Thesis Outline}
 \label{sec:structure}
 
 The remainder of this document is organised as follows.
